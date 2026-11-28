@@ -40,6 +40,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 
+from .academy_guidance import guidance_answer
 from .agent_tracing import langsmith_deployment_identity
 from .chat_types import ChatEvent, ChatRequest, ChatTurn, SourceMatch
 from .alerts import send_ops_alert
@@ -2877,6 +2878,16 @@ async def stream_chat(request: ChatRequest) -> AsyncIterator[ChatEvent]:
     # tool-call loop.
     first_token_at: float | None = None
     normalized_history = normalize_history(request.history)
+    guide = await asyncio.to_thread(
+        guidance_answer,
+        request.query,
+        [t.content for t in normalized_history if t.role == "user"],
+    )
+    turn_query = request.query
+    if guide:
+        answer, links = guide
+        citations = "\n".join(f"[{s['title']}]({s['url']})" for s in links)
+        turn_query += f"\n\nVerified Towards AI Academy knowledge for this question:\n{answer}\nOfficial links to include: {citations}"
     retrieval_evidence: dict[str, SourceMatch] = {}
     shell_evidence: dict[str, SourceMatch] = {}
     web_evidence: dict[str, SourceMatch] = {}
@@ -2977,7 +2988,7 @@ async def stream_chat(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             run_config["configurable"]["checkpoint_id"] = fork_checkpoint_id
 
         agent_stream = agent.astream(
-            {"messages": [{"role": "user", "content": request.query}]},
+            {"messages": [{"role": "user", "content": turn_query}]},
             run_config,
             context=AppContext(
                 allowed_sources=request.source_keys,
